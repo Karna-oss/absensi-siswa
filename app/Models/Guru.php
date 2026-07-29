@@ -11,3 +11,6 @@ class Guru extends Model
     public function user()    { return $this->belongsTo(User::class, 'id_user'); }
     public function absensi() { return $this->hasMany(Absensi::class, 'id_guru'); }
 }
+ 
+
+//pp//
