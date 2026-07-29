@@ -1,75 +1,34 @@
-# =========================================================
-# Dockerfile - Laravel (absensi-siswa) untuk deploy di Coolify
-# Single image: PHP-FPM + Nginx + Supervisor jadi satu container
-# =========================================================
+FROM php:8.3-fpm
 
-# ---------- STAGE 1: build asset frontend (Vite) ----------
-FROM node:20-alpine AS node-build
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci
-COPY . .
-RUN npm run build
+RUN apt-get update && apt-get install -y \
+    git curl zip unzip libzip-dev libpng-dev libonig-dev libxml2-dev libicu-dev \
+    nginx supervisor \
+    && docker-php-ext-install pdo_mysql zip gd mbstring xml intl \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# ---------- STAGE 2: install dependency PHP (composer) ----------
-FROM composer:2 AS composer-build
-WORKDIR /app
-COPY database/ database/
-COPY composer.json composer.lock ./
-RUN composer install \
-    --no-dev \
-    --no-scripts \
-    --no-autoloader \
-    --ignore-platform-reqs
-
-COPY . .
-COPY --from=node-build /app/public/build ./public/build
-RUN composer dump-autoload --optimize --no-dev
-
-# ---------- STAGE 3: runtime image ----------
-FROM php:8.2-fpm-alpine
-
-# System dependencies + PHP extensions yang dipakai Laravel
-RUN apk add --no-cache \
-        nginx \
-        supervisor \
-        bash \
-        curl \
-        libpng-dev \
-        libjpeg-turbo-dev \
-        freetype-dev \
-        libzip-dev \
-        icu-dev \
-        oniguruma-dev \
-        mysql-client \
-    && docker-php-ext-configure gd --with-freetype --with-jpeg \
-    && docker-php-ext-install -j$(nproc) \
-        pdo_mysql \
-        mbstring \
-        exif \
-        pcntl \
-        bcmath \
-        gd \
-        zip \
-        intl \
-        opcache
+COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
 
 WORKDIR /var/www
 
-# Salin hasil build dari stage composer (sudah termasuk vendor/ & public/build)
-COPY --from=composer-build /app ./
+COPY . .
 
-# Konfigurasi Nginx, Supervisor, entrypoint
-COPY docker/nginx.conf /etc/nginx/http.d/default.conf
+RUN composer install --no-dev --optimize-autoloader --no-interaction
+
+RUN php artisan storage:link || true
+
+RUN chown -R www-data:www-data /var/www/storage /var/www/bootstrap/cache
+
+# Nginx: serve on 4000, proxy PHP requests to local php-fpm (9000)
+COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+RUN rm -f /etc/nginx/sites-enabled/default
+
+# Supervisor: run php-fpm and nginx together in this one container
 COPY docker/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
+
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-# Permission untuk storage & cache Laravel
-RUN chown -R www-data:www-data /var/www \
-    && chmod -R 775 /var/www/storage /var/www/bootstrap/cache
-
-EXPOSE 80
+EXPOSE 4000
 
 ENTRYPOINT ["entrypoint.sh"]
 CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf"]
